@@ -13,6 +13,7 @@ export function slashData() {
   const groups=new Map();
   for(const cmd of commands) {
     if(cmd.prefixOnly)continue;
+    if(cmd.root)continue;
     if(!groups.has(cmd.group)) groups.set(cmd.group,new SlashCommandBuilder().setName(cmd.group).setDescription(`CORE ${cmd.group} commands`).setContexts(0));
     groups.get(cmd.group).addSubcommand(sub=>{
       sub.setName(cmd.name).setDescription(cmd.description);
@@ -27,7 +28,22 @@ export function slashData() {
       }); return sub;
     });
   }
-  return [...groups.values()].map(g=>g.toJSON());
+  const standalone=commands.filter(c=>c.root&&!c.prefixOnly).map(cmd=>{
+    const builder=new SlashCommandBuilder().setName(cmd.name).setDescription(cmd.description).setContexts(0);
+    addOptions(builder,cmd.options);return builder.toJSON();
+  });
+  return [...groups.values()].map(g=>g.toJSON()).concat(standalone);
+}
+function addOptions(builder,options) {
+  for(const opt of options)builder[`add${opt.type}Option`](o=>{
+    o.setName(opt.name).setDescription(opt.description).setRequired(opt.required);
+    if(opt.type==='String')o.setMaxLength(opt.max??1000);
+    if(opt.type==='Channel')o.addChannelTypes(ChannelType.GuildText);
+    if(opt.min!==undefined)o.setMinValue(opt.min);
+    if(opt.max!==undefined&&opt.type==='Integer')o.setMaxValue(opt.max);
+    if(opt.choices)o.addChoices(...opt.choices.map(value=>({name:value,value})));
+    return o;
+  });
 }
 export function tokenize(text) {
   const result=[]; let value='',quote=null,active=false;
@@ -42,7 +58,8 @@ export function tokenize(text) {
 }
 export function parsePrefix(content,prefix,botId,customAliases={},extraPrefixes=[],replyLookup=()=>null) {
   const starts=[prefix,...extraPrefixes,`<@${botId}>`,`<@!${botId}>`].filter(Boolean).sort((a,b)=>b.length-a.length);
-  const start=starts.find(p=>content.startsWith(p)); if(!start) return null;
+  const lower=content.toLowerCase();
+  const start=starts.find(p=>lower.startsWith(p.toLowerCase())); if(!start) return null;
   let text=content.slice(start.length).trim(); if(text.startsWith('_ ')) text=text.slice(2).trim();
   const parts=tokenize(text); if(!parts.length) return null;
   let first=parts.shift().toLowerCase();
