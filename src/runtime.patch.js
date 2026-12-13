@@ -21,7 +21,15 @@ const swaps = [
   ],
   [
     "        const starts=[cfg.prefix??process.env.PREFIX??'>',...(cfg.prefixes??[]),`<@${client.user.id}>`,`<@!${client.user.id}>`];\n        if(!starts.some(p=>p&&message.content.startsWith(p))){\n          if(cfg.levels&&message.content.trim().length>=5&&store.awardXp(message.guild.id,message.author.id))await syncLevels(message.member,store);\n          await autoChat(message,store);\n        }\n        return;",
-    "        const starts=[cfg.prefix??process.env.PREFIX??'>',...(cfg.prefixes??[]),'.',`<@${client.user.id}>`,`<@!${client.user.id}>`];\n        if(!starts.some(p=>p&&message.content.toLowerCase().startsWith(p.toLowerCase()))){\n          if(cfg.levels&&message.content.trim().length>=5&&store.awardXp(message.guild.id,message.author.id))await syncLevels(message.member,store);\n          await autoChat(message,store);\n          return;\n        }\n        let blocked;\n        try{blocked=parsePrefix(message.content,cfg.prefix??process.env.PREFIX??'>',client.user.id,cfg.aliases??{},[...(cfg.prefixes??[]),'.'],name=>store.get(replyKey(message.guild.id,name)));}catch{return;}\n        if(!blocked||!alwaysAllowed(blocked.cmd))return;\n        const blockedCtx=await makeContext(client,store,message,blocked.args);\n        cooldowns.take(`${blockedCtx.guild.id}:${blockedCtx.user.id}:${blocked.cmd.group}.${blocked.cmd.name}`,blocked.cmd.cooldown??2000);\n        allowed(blocked.cmd,blockedCtx.member,blockedCtx.bot,blockedCtx.channel);await blocked.cmd.execute(blockedCtx);\n        return;"
+    "        const starts=[cfg.prefix??process.env.PREFIX??'>',...(cfg.prefixes??[]),'.','FGx',`<@${client.user.id}>`,`<@!${client.user.id}>`];\n        if(!starts.some(p=>p&&message.content.toLowerCase().startsWith(p.toLowerCase()))){\n          if(cfg.levels&&message.content.trim().length>=5&&store.awardXp(message.guild.id,message.author.id))await syncLevels(message.member,store);\n          await autoChat(message,store);\n          return;\n        }\n        let blocked;\n        try{blocked=parsePrefix(message.content,cfg.prefix??process.env.PREFIX??'>',client.user.id,cfg.aliases??{},[...(cfg.prefixes??[]),'.','FGx'],name=>store.get(replyKey(message.guild.id,name)));}catch{return;}\n        if(!blocked||!alwaysAllowed(blocked.cmd))return;\n        const blockedCtx=await makeContext(client,store,message,blocked.args);\n        cooldowns.take(`${blockedCtx.guild.id}:${blockedCtx.user.id}:${blocked.cmd.group}.${blocked.cmd.name}`,blocked.cmd.cooldown??2000);\n        allowed(blocked.cmd,blockedCtx.member,blockedCtx.bot,blockedCtx.channel);await blocked.cmd.execute(blockedCtx);\n        return;"
+  ],
+  [
+    "cfg.aliases??{},cfg.prefixes??[],name=>store.get(replyKey(message.guild.id,name))",
+    "cfg.aliases??{},[...(cfg.prefixes??[]),'FGx'],name=>store.get(replyKey(message.guild.id,name))"
+  ],
+  [
+    "console.error('Message command failed:',e.code??e.name);",
+    "console.error('Message command failed:',e.code??e.message??e.name);"
   ]
 ];
 const listeners="  attachLogs(client,store);";
