@@ -3,6 +3,7 @@ import {command as c,commands,str,integer,channel} from './registry.js';
 const pick=a=>a[randomInt(a.length)];
 const add=(name,description,options,execute,extra={})=>c('extra',name,description,options,execute,{prefixOnly:true,aliases:[name],...extra});
 const text=()=>str('text','Text',true,{max:500});
+export function alwaysAllowed(cmd){return !!cmd&&(cmd.group==='mod'||(cmd.group==='setup'&&cmd.name==='commandchannels'));}
 export function commandsBlocked(ch,cfg){
  const ids=[ch.id,ch.parentId].filter(Boolean),rule=cfg.commandChannels??{};
  if(ids.some(id=>rule[id]==='block'))return true;

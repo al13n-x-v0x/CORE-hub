@@ -6,7 +6,7 @@ import { component, tick, memberJoined, moderateMessage } from './features.js';
 import { extraComponent, extraMessage, extraTick, syncLevels, applyPresence, guardEvent } from './extras.js';
 import { autoChat } from './autochat.js';
 import {stickyMessage,stickyTick} from './sticky.js';
-import {commandsBlocked,replyKey} from './prefix-plus.js';
+import {commandsBlocked,alwaysAllowed,replyKey} from './prefix-plus.js';
 import {counterTick} from './counters.js';
 import {arcadeComponent} from './arcade.js';
 import {collectComponent} from './collect.js';
@@ -150,7 +150,7 @@ export async function start() {
       if(!interaction.inGuild()){await interaction.reply({content:'Use this in a server.',flags:MessageFlags.Ephemeral});return;}
       const cmd=interaction.isChatInputCommand()?commands.find(c=>c.root?c.name===interaction.commandName:c.group===interaction.commandName&&c.name===interaction.options.getSubcommand()):null;
       if(interaction.isChatInputCommand()&&!cmd){await interaction.reply({content:'This slash command is from an older bot build. An admin must deploy the current files, run `npm run register` in the bot project folder, then restart the bot.',flags:MessageFlags.Ephemeral});return;}
-      if(interaction.isChatInputCommand()&&commandsBlocked(interaction.channel,store.config(interaction.guild.id))&&!(cmd?.group==='setup'&&cmd?.name==='commandchannels')){await interaction.reply({content:'Commands are disabled here. Please use a bot-command channel.',flags:MessageFlags.Ephemeral});return;}
+      if(interaction.isChatInputCommand()&&!alwaysAllowed(cmd)&&commandsBlocked(interaction.channel,store.config(interaction.guild.id))){await interaction.reply({content:'Commands are disabled here. Please use a bot-command channel.',flags:MessageFlags.Ephemeral});return;}
       await interaction.deferReply({...(cmd?.private!==false&&(cmd?.private||interaction.isButton())?{flags:MessageFlags.Ephemeral}:{})});
       const args={};if(cmd)for(const o of cmd.options){const value=interaction.options.get(o.name)?.value;if(value!==undefined)args[o.name]=value;}
       const ctx=await makeContext(client,store,interaction,args,true);
@@ -169,7 +169,14 @@ export async function start() {
         if(!starts.some(p=>p&&message.content.toLowerCase().startsWith(p.toLowerCase()))){
           if(cfg.levels&&message.content.trim().length>=5&&store.awardXp(message.guild.id,message.author.id))await syncLevels(message.member,store);
           await autoChat(message,store);
+          return;
         }
+        let blocked;
+        try{blocked=parsePrefix(message.content,cfg.prefix??process.env.PREFIX??'>',client.user.id,cfg.aliases??{},[...(cfg.prefixes??[]),'.'],name=>store.get(replyKey(message.guild.id,name)));}catch{return;}
+        if(!blocked||!alwaysAllowed(blocked.cmd))return;
+        const blockedCtx=await makeContext(client,store,message,blocked.args);
+        cooldowns.take(`${blockedCtx.guild.id}:${blockedCtx.user.id}:${blocked.cmd.group}.${blocked.cmd.name}`,blocked.cmd.cooldown??2000);
+        allowed(blocked.cmd,blockedCtx.member,blockedCtx.bot,blockedCtx.channel);await blocked.cmd.execute(blockedCtx);
         return;
       }
       let parsed;
