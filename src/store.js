@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { randomInt } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -21,6 +22,12 @@ export class Store {
       CREATE TABLE IF NOT EXISTS invite_joins (guild TEXT NOT NULL, joined TEXT NOT NULL, inviter TEXT NOT NULL, code TEXT NOT NULL, joined_at INTEGER NOT NULL, coins INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', PRIMARY KEY(guild,joined));
       CREATE INDEX IF NOT EXISTS invite_joins_pending ON invite_joins(status,joined_at);
     `);
+    const inviteColumns = new Set(this.db.prepare('PRAGMA table_info(invite_joins)').all().map(column => column.name));
+    if (!inviteColumns.has('account_created')) this.db.exec('ALTER TABLE invite_joins ADD COLUMN account_created INTEGER');
+    const addingLeftCount=!inviteColumns.has('left_count');
+    if (addingLeftCount) this.db.exec('ALTER TABLE invite_joins ADD COLUMN left_count INTEGER NOT NULL DEFAULT 0');
+    if (!inviteColumns.has('active')) this.db.exec('ALTER TABLE invite_joins ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+    if (addingLeftCount) this.db.exec("UPDATE invite_joins SET left_count=1,active=0 WHERE status='left'");
   }
   get(key, fallback = null) { const row = this.db.prepare('SELECT value FROM kv WHERE key=?').get(key); return row ? JSON.parse(row.value) : fallback; }
   set(key, value) { this.db.prepare('INSERT INTO kv VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, JSON.stringify(value)); return value; }
@@ -34,8 +41,23 @@ export class Store {
     if (!rule) throw new Error('Unknown reward.');
     const row = this.member(guild,user);
     if (row[kind] && now-row[kind]<rule[0]) throw new Error(`Try again in ${Math.ceil((rule[0]-(now-row[kind]))/60000)} minutes.`);
-    this.db.prepare(`UPDATE members SET coins=coins+?, ${kind}=? WHERE guild=? AND user=?`).run(rule[1],now,guild,user);
-    return rule[1];
+    const day=Math.floor(now/86400000);
+    let amount=rule[1], streak=0;
+    if(kind==='daily') {
+      const last=this.get(`daily:${guild}:${user}`,null);
+      streak=last&&last.day===day-1?last.streak+1:1;
+      amount=rule[1]+25*Math.min(streak-1,6);
+      this.set(`daily:${guild}:${user}`,{day,streak});
+    } else {
+      amount=rule[1]+randomInt(0,26);
+    }
+    this.db.prepare(`UPDATE members SET coins=coins+?, ${kind}=? WHERE guild=? AND user=?`).run(amount,now,guild,user);
+    return {amount,streak};
+  }
+  dailyStreak(guild,user,now=Date.now()) {
+    const last=this.get(`daily:${guild}:${user}`,null);
+    if(!last) return 0;
+    return last.day>=Math.floor(now/86400000)-1?last.streak:0;
   }
   transfer(guild,from,to,amount) {
     if (!Number.isSafeInteger(amount)||amount<1||amount>1000000||from===to) throw new Error('Choose another member and 1–1,000,000 coins.');
@@ -179,23 +201,32 @@ export class Store {
   inviteLink(guild,user){return this.db.prepare('SELECT * FROM invite_links WHERE guild=? AND user=?').get(guild,user);}
   inviteLinks(guild){return this.db.prepare('SELECT * FROM invite_links WHERE guild=?').all(guild);}
   setInviteLink(guild,user,code,channel){this.db.prepare('INSERT INTO invite_links(guild,user,code,channel) VALUES (?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET code=excluded.code,channel=excluded.channel').run(guild,user,code,channel);}
-  recordInviteJoin(guild,joined,inviter,code,coins,now=Date.now()){
+  recordInviteJoin(guild,joined,inviter,code,coins,qualified=true,accountCreated=null,now=Date.now()){
     if(joined===inviter)return false;
-    return !!this.db.prepare('INSERT OR IGNORE INTO invite_joins(guild,joined,inviter,code,joined_at,coins) VALUES (?,?,?,?,?,?)').run(guild,joined,inviter,code,now,coins).changes;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prior=this.db.prepare('SELECT 1 FROM invite_joins WHERE guild=? AND joined=?').get(guild,joined);
+      if(prior){this.db.prepare('UPDATE invite_joins SET active=1 WHERE guild=? AND joined=?').run(guild,joined);this.db.exec('COMMIT');return false;}
+      this.db.prepare('INSERT INTO invite_joins(guild,joined,inviter,code,joined_at,coins,status,account_created,active) VALUES (?,?,?,?,?,?,?,?,1)').run(guild,joined,inviter,code,now,coins,qualified?'rewarded':'fake',accountCreated);
+      if(qualified){this.member(guild,inviter);this.db.prepare('UPDATE members SET coins=coins+? WHERE guild=? AND user=?').run(coins,guild,inviter);}
+      this.db.exec('COMMIT');return true;
+    } catch(error){this.db.exec('ROLLBACK');throw error;}
   }
-  forfeitInviteJoin(guild,joined){this.db.prepare('UPDATE invite_joins SET status=? WHERE guild=? AND joined=? AND status=?').run('left',guild,joined,'pending');}
-  pendingInviteJoins(now=Date.now()) {return this.db.prepare('SELECT * FROM invite_joins WHERE status=? AND joined_at<=? LIMIT 100').all('pending',now-86400000);}
-  settleInviteJoin(guild,joined,present) {
+  recordInviteLeave(guild,joined){this.db.prepare('UPDATE invite_joins SET active=0,left_count=left_count+1,status=CASE WHEN status=? THEN ? ELSE status END WHERE guild=? AND joined=? AND active=1').run('pending','left',guild,joined);}
+  forfeitInviteJoin(guild,joined){this.recordInviteLeave(guild,joined);}
+  pendingInviteJoins() {return this.db.prepare('SELECT * FROM invite_joins WHERE status=? LIMIT 100').all('pending');}
+  settleInviteJoin(guild,joined,present,qualified=false,accountCreated=null) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const row=this.db.prepare('SELECT * FROM invite_joins WHERE guild=? AND joined=? AND status=?').get(guild,joined,'pending');
       if(!row){this.db.exec('COMMIT');return false;}
-      this.db.prepare('UPDATE invite_joins SET status=? WHERE guild=? AND joined=?').run(present?'rewarded':'left',guild,joined);
-      if(present){this.member(guild,row.inviter);this.db.prepare('UPDATE members SET coins=coins+? WHERE guild=? AND user=?').run(row.coins,guild,row.inviter);}
+      const status=present?(qualified?'rewarded':'fake'):'left';
+      this.db.prepare('UPDATE invite_joins SET status=?,account_created=?,active=?,left_count=left_count+? WHERE guild=? AND joined=?').run(status,accountCreated,present?1:0,present?0:1,guild,joined);
+      if(present&&qualified){this.member(guild,row.inviter);this.db.prepare('UPDATE members SET coins=coins+? WHERE guild=? AND user=?').run(row.coins,guild,row.inviter);}
       this.db.exec('COMMIT');return true;
     }catch(e){this.db.exec('ROLLBACK');throw e;}
   }
-  inviteStats(guild,user){return this.db.prepare('SELECT COUNT(*) AS joined,COALESCE(SUM(CASE WHEN status=? THEN 1 ELSE 0 END),0) AS rewarded,COALESCE(SUM(CASE WHEN status=? THEN 1 ELSE 0 END),0) AS pending FROM invite_joins WHERE guild=? AND inviter=?').get('rewarded','pending',guild,user);}
-  inviteLeaders(guild){return this.db.prepare('SELECT inviter AS user,COUNT(*) AS rewarded FROM invite_joins WHERE guild=? AND status=? GROUP BY inviter ORDER BY rewarded DESC,user LIMIT 10').all(guild,'rewarded');}
+  inviteStats(guild,user){return this.db.prepare("SELECT COUNT(*) AS joined,COALESCE(SUM(CASE WHEN status='rewarded' THEN 1 ELSE 0 END),0) AS rewarded,COALESCE(SUM(CASE WHEN status='fake' THEN 1 ELSE 0 END),0) AS fake,COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END),0) AS pending,COALESCE(SUM(left_count),0) AS left,COALESCE(SUM(CASE WHEN status='rewarded' AND active=1 THEN 1 ELSE 0 END),0) AS active FROM invite_joins WHERE guild=? AND inviter=?").get(guild,user);}
+  inviteLeaders(guild){return this.db.prepare("SELECT inviter AS user,COUNT(*) AS rewarded,COALESCE(SUM(left_count),0) AS left FROM invite_joins WHERE guild=? AND status='rewarded' GROUP BY inviter ORDER BY rewarded DESC,user LIMIT 10").all(guild);}
   close() { this.db.close(); }
 }
