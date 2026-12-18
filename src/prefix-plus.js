@@ -8,9 +8,10 @@ for(let i=commands.length-1;i>=0;i--){
  const cmd=commands[i];
  if((removedGroups.has(cmd.group)&&!cmd.root)||(cmd.group==='action'&&!cmd.root)||(cmd.group==='embed'&&cmd.name==='invite'))commands.splice(i,1);
 }
-// Discord limits one slash command to 25 subcommands. Keep setup wizard as a prefix-only helper.
-const setupWizard=commands.find(cmd=>cmd.group==='setup'&&cmd.name==='wizard');
-if(setupWizard)setupWizard.prefixOnly=true;
+// Discord limits one slash command to 25 subcommands. Keep less-used setup helpers prefix-only.
+for(const cmd of commands){
+ if(cmd.group==='setup'&&(cmd.name==='ratings'||cmd.name==='wizard'))cmd.prefixOnly=true;
+}
 const pick=a=>a[randomInt(a.length)];
 const add=(name,description,options,execute,extra={})=>c('extra',name,description,options,execute,{prefixOnly:true,aliases:[name],...extra});
 const text=()=>str('text','Text',true,{max:500});

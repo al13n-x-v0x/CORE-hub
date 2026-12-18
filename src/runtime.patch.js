@@ -1,11 +1,10 @@
 // Applies the CORE Hub patches to the runtime body: event logging, command
 // blocking that still lets moderation and setup commands through, roster
-// blocks, and the endless quiz button handler.
-const blockedReply="'You are blocked from using commands.'+(denied.reason?' Reason: '+denied.reason:'')";
+// penalties with appeal buttons and the endless quiz button handler.
 const swaps = [
   [
     "import {commandsBlocked,replyKey} from './prefix-plus.js';",
-    "import {commandsBlocked,alwaysAllowed,replyKey} from './prefix-plus.js';\nimport {attachLogs} from './eventlog.js';\nimport {rosterDenied} from './roster.js';\nimport {gameplusComponent} from './gameplus.js';"
+    "import {commandsBlocked,alwaysAllowed,replyKey} from './prefix-plus.js';\nimport {attachLogs} from './eventlog.js';\nimport {rosterDenied,penaltyReply,penaltyComponent,rosterTick} from './roster.js';\nimport {gameplusComponent} from './gameplus.js';"
   ],
   [
     "import { Client, GatewayIntentBits as I, Options, Events, MessageFlags } from 'discord.js';",
@@ -18,12 +17,28 @@ const swaps = [
   ["MessageManager:25,", "MessageManager:100,"],
   ["messages:{interval:300,lifetime:600}", "messages:{interval:300,lifetime:1800}"],
   [
+    "    if(!interaction.isChatInputCommand()&&!interaction.isButton())return;",
+    "    if(!interaction.isChatInputCommand()&&!interaction.isButton()&&!interaction.isModalSubmit())return;"
+  ],
+  [
+    "      await interaction.deferReply({...(cmd?.private!==false&&(cmd?.private||interaction.isButton())?{flags:MessageFlags.Ephemeral}:{})});",
+    "      if(interaction.isButton()&&interaction.customId.startsWith('penalty:appeal:')){const preCtx=await makeContext(client,store,interaction,{},true);if(await penaltyComponent(preCtx,interaction))return;}\n      await interaction.deferReply({...(cmd?.private!==false&&(cmd?.private||interaction.isButton()||interaction.isModalSubmit())?{flags:MessageFlags.Ephemeral}:{})});"
+  ],
+  [
+    "else if(!await collectComponent(ctx,interaction)&&",
+    "else if(!await penaltyComponent(ctx,interaction)&&!await collectComponent(ctx,interaction)&&"
+  ],
+  [
+    "await tick(client,store);await extraTick(client,store);await stickyTick(client,store);await inviteTick(client,store);",
+    "await tick(client,store);await extraTick(client,store);await stickyTick(client,store);await inviteTick(client,store);await rosterTick(client,store);"
+  ],
+  [
     "commandsBlocked(interaction.channel,store.config(interaction.guild.id))&&!(cmd?.group==='setup'&&cmd?.name==='commandchannels')",
     "!alwaysAllowed(cmd)&&commandsBlocked(interaction.channel,store.config(interaction.guild.id))"
   ],
   [
     "      const ctx=await makeContext(client,store,interaction,args,true);\n      cooldowns.take(",
-    "      const ctx=await makeContext(client,store,interaction,args,true);\n      if(cmd){const denied=rosterDenied(store,ctx.member,ctx.guild,cmd);if(denied){await interaction.editReply({content:" + blockedReply + ",allowedMentions:{parse:[]}});return;}}\n      cooldowns.take("
+    "      const ctx=await makeContext(client,store,interaction,args,true);\n      if(cmd){const denied=rosterDenied(store,ctx.member,ctx.guild,cmd);if(denied){await interaction.editReply(penaltyReply(denied));return;}}\n      cooldowns.take("
   ],
   [
     "!await extraComponent(ctx,interaction))await component(ctx,interaction);",
@@ -35,11 +50,11 @@ const swaps = [
   ],
   [
     "        const starts=[cfg.prefix??process.env.PREFIX??'>',...(cfg.prefixes??[]),`<@${client.user.id}>`,`<@!${client.user.id}>`];\n        if(!starts.some(p=>p&&message.content.startsWith(p))){\n          if(cfg.levels&&message.content.trim().length>=5&&store.awardXp(message.guild.id,message.author.id))await syncLevels(message.member,store);\n          await autoChat(message,store);\n        }\n        return;",
-    "        const starts=[cfg.prefix??process.env.PREFIX??'>',...(cfg.prefixes??[]),'.','FGx',`<@${client.user.id}>`,`<@!${client.user.id}>`];\n        if(!starts.some(p=>p&&message.content.toLowerCase().startsWith(p.toLowerCase()))){\n          if(cfg.levels&&message.content.trim().length>=5&&store.awardXp(message.guild.id,message.author.id))await syncLevels(message.member,store);\n          await autoChat(message,store);\n          return;\n        }\n        let blocked;\n        try{blocked=parsePrefix(message.content,cfg.prefix??process.env.PREFIX??'>',client.user.id,cfg.aliases??{},[...(cfg.prefixes??[]),'.','FGx'],name=>store.get(replyKey(message.guild.id,name)));}catch{return;}\n        if(!blocked||!alwaysAllowed(blocked.cmd))return;\n        const blockedCtx=await makeContext(client,store,message,blocked.args);\n        {const denied=rosterDenied(store,blockedCtx.member,blockedCtx.guild,blocked.cmd);if(denied){await message.channel.send({content:" + blockedReply + ",allowedMentions:{parse:[]}});return;}}\n        cooldowns.take(`${blockedCtx.guild.id}:${blockedCtx.user.id}:${blocked.cmd.group}.${blocked.cmd.name}`,blocked.cmd.cooldown??2000);\n        allowed(blocked.cmd,blockedCtx.member,blockedCtx.bot,blockedCtx.channel);await blocked.cmd.execute(blockedCtx);\n        return;"
+    "        const starts=[cfg.prefix??process.env.PREFIX??'>',...(cfg.prefixes??[]),'.','FGx',`<@${client.user.id}>`,`<@!${client.user.id}>`];\n        if(!starts.some(p=>p&&message.content.toLowerCase().startsWith(p.toLowerCase()))){\n          if(cfg.levels&&message.content.trim().length>=5&&store.awardXp(message.guild.id,message.author.id))await syncLevels(message.member,store);\n          await autoChat(message,store);\n          return;\n        }\n        let blocked;\n        try{blocked=parsePrefix(message.content,cfg.prefix??process.env.PREFIX??'>',client.user.id,cfg.aliases??{},[...(cfg.prefixes??[]),'.','FGx'],name=>store.get(replyKey(message.guild.id,name)));}catch{return;}\n        if(!blocked||!alwaysAllowed(blocked.cmd))return;\n        const blockedCtx=await makeContext(client,store,message,blocked.args);\n        {const denied=rosterDenied(store,blockedCtx.member,blockedCtx.guild,blocked.cmd);if(denied){await message.channel.send(penaltyReply(denied));return;}}\n        cooldowns.take(`${blockedCtx.guild.id}:${blockedCtx.user.id}:${blocked.cmd.group}.${blocked.cmd.name}`,blocked.cmd.cooldown??2000);\n        allowed(blocked.cmd,blockedCtx.member,blockedCtx.bot,blockedCtx.channel);await blocked.cmd.execute(blockedCtx);\n        return;"
   ],
   [
     "      const ctx=await makeContext(client,store,message,parsed.args);\n      cooldowns.take(",
-    "      const ctx=await makeContext(client,store,message,parsed.args);\n      {const denied=rosterDenied(store,ctx.member,ctx.guild,parsed.cmd);if(denied){await message.channel.send({content:" + blockedReply + ",allowedMentions:{parse:[]}});return;}}\n      cooldowns.take("
+    "      const ctx=await makeContext(client,store,message,parsed.args);\n      {const denied=rosterDenied(store,ctx.member,ctx.guild,parsed.cmd);if(denied){await message.channel.send(penaltyReply(denied));return;}}\n      cooldowns.take("
   ],
   [
     "cfg.aliases??{},cfg.prefixes??[],name=>store.get(replyKey(message.guild.id,name))",
