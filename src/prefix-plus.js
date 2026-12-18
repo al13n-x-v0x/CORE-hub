@@ -1,9 +1,17 @@
 import {randomInt} from 'node:crypto';
 import {command as c,commands,str,integer,channel} from './registry.js';
+import './roster.js';
+import './gameplus.js';
+// Remove the old slash groups and the coin reward commands. Root commands (slap, gift, roast, embed) stay.
+const removedGroups=new Set(['invite','economy']);
+for(let i=commands.length-1;i>=0;i--){
+ const cmd=commands[i];
+ if((removedGroups.has(cmd.group)&&!cmd.root)||(cmd.group==='action'&&!cmd.root)||(cmd.group==='embed'&&cmd.name==='invite'))commands.splice(i,1);
+}
 const pick=a=>a[randomInt(a.length)];
 const add=(name,description,options,execute,extra={})=>c('extra',name,description,options,execute,{prefixOnly:true,aliases:[name],...extra});
 const text=()=>str('text','Text',true,{max:500});
-export function alwaysAllowed(cmd){return !!cmd&&(cmd.group==='mod'||(cmd.group==='setup'&&cmd.name==='commandchannels'));}
+export function alwaysAllowed(cmd){return !!cmd&&(cmd.group==='mod'||cmd.group==='roster'||(cmd.group==='setup'&&(cmd.name==='commandchannels'||cmd.name==='roster')));}
 export function commandsBlocked(ch,cfg){
  const ids=[ch.id,ch.parentId].filter(Boolean),rule=cfg.commandChannels??{};
  if(ids.some(id=>rule[id]==='block'))return true;
