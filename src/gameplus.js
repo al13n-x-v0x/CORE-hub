@@ -17,7 +17,27 @@ const actions = {
   cheer: ['cheers for', '🎉'],
   boop: ['boops', '☝️'],
   dance: ['dances with', '🕺'],
-  fistbump: ['fist-bumps', '🤜']
+  fistbump: ['fist-bumps', '🤜'],
+  kiss: ['kisses', '😘'],
+  blowkiss: ['blows a kiss at', '💋'],
+  bite: ['playfully bites', '😋'],
+  lick: ['licks', '👅'],
+  feed: ['feeds snacks to', '🍪'],
+  handhold: ['holds hands with', '🤝'],
+  snuggle: ['snuggles with', '🧸'],
+  tickle: ['tickles', '🤣'],
+  wink: ['winks at', '😉'],
+  salute: ['salutes', '🫡'],
+  bow: ['bows to', '🙇'],
+  thumbsup: ['gives a thumbs up to', '👍'],
+  facepalm: ['facepalms at', '🤦'],
+  laugh: ['laughs with', '😂'],
+  stare: ['stares at', '👀'],
+  yeet: ['yeets', '🚀'],
+  presents: ['gives a present to', '🎁'],
+  waveback: ['waves back at', '👋'],
+  comfort: ['comforts', '🫂'],
+  protect: ['protects', '🛡️']
 };
 for (const [name, [verb, emoji]] of Object.entries(actions)) {
   c('action', name, `${name} another member with a reaction GIF`, [user()], async ctx => {
@@ -54,7 +74,14 @@ const ROASTS = [
   'Your gaming chair deserves a better player.',
   'You miss 100 percent of the shots you do not take. You also miss the ones you take.',
   'You are proof that practice makes progress, eventually.',
-  'Your team carries you like a shiny collectible.'
+  'Your team carries you like a shiny collectible.',
+  'You aim with your elbows and think with your ping.',
+  'Your loadout is expensive. Your results are free.',
+  'You are the reason the lobby has a surrender button.',
+  'Your reload speed is faster than your thinking speed.',
+  'You call out the enemy after they already hit you.',
+  'Your minimap is decorative, right?',
+  'You guard the respawn point like it pays rent.'
 ];
 const SWEATY_ROASTS = [
   'Calm down, tryhard. It is a lobby, not the world final.',
@@ -64,7 +91,13 @@ const SWEATY_ROASTS = [
   'You W-key like the floor is lava and the enemy is a mosquito.',
   'Your sweat has sweat. Hydrate and try again.',
   'You take every game personally. The game does not know you.',
-  'You are what happens when a sweat emoji learns to type.'
+  'You are what happens when a sweat emoji learns to type.',
+  'You watch every guide and still ask where the jump button is.',
+  'Your sweat is so strong it could carry the whole lobby, and yet here we are.',
+  'You sweat in practice mode. Practice mode is not even ranked.',
+  'You sweat over a casual match like there is a trophy made of pure salt.',
+  'Your chair has a sweat stain shaped like your rank.',
+  'You type gg before the match starts because you already know how it ends.'
 ];
 
 c('fun', 'roast', 'Playfully roast a member', [user(), str('spice', 'Roast style', false, {choices: ['mild', 'spicy']})], async ctx => {
@@ -73,6 +106,18 @@ c('fun', 'roast', 'Playfully roast a member', [user(), str('spice', 'Roast style
   const line = pick(spicy ? SWEATY_ROASTS : ROASTS);
   await ctx.reply({embeds: [embed('🔥 Roast', `<@${ctx.args.user}>, ${line}\n\nFrom <@${ctx.user.id}> · ${spicy ? 'Spicy' : 'Mild'} mode · just for fun`)]});
 }, {root: true, aliases: ['roast'], cooldown: 3000});
+
+c('fun', 'roastkit', 'Send a full roast kit: three roasts in one card', [user()], async ctx => {
+  if (ctx.args.user === ctx.user.id) throw new Error('Pick another member for the roast kit.');
+  const all = [...ROASTS, ...SWEATY_ROASTS];
+  const lines = [];
+  for (let i = 0; i < 3; i++) {
+    const left = all.filter(l => !lines.includes(l));
+    lines.push(pick(left));
+  }
+  const text = lines.map((l, i) => `**${i + 1}.** ${l}`).join('\n');
+  await ctx.reply({embeds: [embed('🔥 Roast kit', `<@${ctx.args.user}> got the full kit from <@${ctx.user.id}>:\n\n${text}\n\nJust for fun. Hydrate and queue again.`)]});
+}, {root: true, aliases: ['roastkit', 'kit'], cooldown: 4000});
 
 const GIFTS = [
   {emoji: '🧸', name: 'Teddy Bear', tier: 'Common', color: 0x95a5a6},
@@ -92,7 +137,14 @@ const GIFTS = [
   {emoji: '🚀', name: 'Rocket Ship', tier: 'Epic', color: 0x9b59b6},
   {emoji: '🔥', name: 'Phoenix Feather', tier: 'Legendary', color: 0xf1c40f},
   {emoji: '🏆', name: 'Golden Trophy', tier: 'Legendary', color: 0xf1c40f},
-  {emoji: '🐲', name: 'Star Dragon', tier: 'Legendary', color: 0xf1c40f}
+  {emoji: '🐲', name: 'Star Dragon', tier: 'Legendary', color: 0xf1c40f},
+  {emoji: '🌙', name: 'Moon Plushie', tier: 'Rare', color: 0x3498db},
+  {emoji: '🍩', name: 'Donut Tower', tier: 'Common', color: 0x95a5a6},
+  {emoji: '🕹️', name: 'Retro Arcade Stick', tier: 'Rare', color: 0x3498db},
+  {emoji: '💌', name: 'Love Letter', tier: 'Epic', color: 0x9b59b6},
+  {emoji: '🧋', name: 'Boba Tea', tier: 'Common', color: 0x95a5a6},
+  {emoji: '🦊', name: 'Fox Companion', tier: 'Epic', color: 0x9b59b6},
+  {emoji: '🌌', name: 'Galaxy Jar', tier: 'Legendary', color: 0xf1c40f}
 ];
 const TIER_CHANCE = [['Common', 58], ['Rare', 27], ['Epic', 11], ['Legendary', 4]];
 function rollGift() {
