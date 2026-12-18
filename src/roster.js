@@ -1,4 +1,4 @@
-import {PermissionFlagsBits as P} from 'discord.js';
+import {ActionRowBuilder,ButtonBuilder,ButtonStyle,ModalBuilder,TextInputBuilder,TextInputStyle,PermissionFlagsBits as P} from 'discord.js';
 import {command as c,str,user,integer,channel} from './registry.js';
 import {embed,textChannel} from './ui.js';
 import {logEvent} from './eventlog.js';
@@ -8,6 +8,10 @@ export const slug = s => norm(s).replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/
 const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const blockKey = (guildId, player) => `rosterblock:${guildId}:${slug(player)}`;
 const ratingKey = (guildId, player) => `rosterrating:${guildId}:${slug(player)}`;
+const DURATIONS = {'1h': 3600000, '6h': 21600000, '1d': 86400000, '7d': 604800000, '30d': 2592000000};
+const DURATION_CHOICES = [...Object.keys(DURATIONS), 'permanent'];
+const untilFor = duration => DURATIONS[duration] ? Date.now() + DURATIONS[duration] : null;
+const APPEAL_BLOCK_MS = 7 * 86400000;
 
 export function canManage(member, cfg) {
   const perms = member?.permissions;
@@ -25,16 +29,47 @@ export function isProtected(member, cfg) {
   return list.length > 0 && list.some(id => member?.roles?.cache?.has?.(id));
 }
 
+export const penaltyActive = record => !!record && (!record.until || record.until > Date.now());
+export function penaltyLeft(record) {
+  if (!record?.until) return 'Permanent';
+  const ms = record.until - Date.now();
+  if (ms <= 0) return 'Expired';
+  const mins = Math.ceil(ms / 60000);
+  if (mins < 60) return `${mins} minute${mins === 1 ? '' : 's'}`;
+  const hours = Math.ceil(mins / 60);
+  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'}`;
+  const days = Math.ceil(hours / 24);
+  return `${days} day${days === 1 ? '' : 's'}`;
+}
+const penaltyKey = (guildId, kind, id) => kind === 'v' ? `vcmute:${guildId}:${id}` : `rosterblock:${guildId}:${id}`;
+const penaltyLabel = kind => kind === 'v' ? 'VC Mute' : 'Roster Penalty';
+const appealKeyFor = (guildId, kind, id) => `penaltyappeal:${guildId}:${kind}:${id}`;
+
+function penaltyButtons(kind, id) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`penalty:appeal:${kind}:${id}`).setLabel('Appeal').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`penalty:info:${kind}:${id}`).setLabel('Penalty Info').setStyle(ButtonStyle.Secondary)
+  );
+}
+
+export function penaltyReply(denied) {
+  const parts = ['You have a roster penalty. You cannot use bot commands.'];
+  if (denied.reason) parts.push(`Reason: ${denied.reason}`);
+  if (denied.until) parts.push(`Time left: ${penaltyActive(denied) ? penaltyLeft(denied) : 'expired'}.`);
+  parts.push('Press Appeal to ask the staff to review it.');
+  return {content: parts.join(' '), components: [penaltyButtons('r', slug(denied.player))], allowedMentions: {parse: []}};
+}
+
 export function findBlock(store, member, guildId) {
   if (!member || member.user?.bot) return null;
   const cfg = store.config(guildId);
   const entries = store.list(`rosterblock:${guildId}:`);
   if (!entries.length) return null;
   if (isProtected(member, cfg)) return null;
-  const byId = entries.find(e => e.value?.userId && e.value.userId === member.id);
+  const byId = entries.find(e => penaltyActive(e.value) && e.value?.userId && e.value.userId === member.id);
   if (byId) return byId.value;
   const names = new Set([member.user?.username, member.user?.globalName, member.displayName, member.nickname].filter(Boolean).map(norm));
-  const byName = entries.find(e => names.has(norm(e.value?.player)));
+  const byName = entries.find(e => penaltyActive(e.value) && names.has(norm(e.value?.player)));
   return byName ? byName.value : null;
 }
 
@@ -43,6 +78,138 @@ export function rosterDenied(store, member, guild, cmd) {
   const cfg = store.config(guild.id);
   if (cmd && cmd.group === 'roster' && canManage(member, cfg)) return null;
   return findBlock(store, member, guild.id);
+}
+
+export async function rosterTick(client, store) {
+  const now = Date.now();
+  for (const e of store.list('rosterblock:')) {
+    if (e.value?.until && e.value.until <= now) {
+      store.delete(e.key);
+      const parts = e.key.split(':');
+      store.delete(`penaltyappeal:${parts[1]}:r:${parts.slice(2).join(':')}`);
+    }
+  }
+  for (const e of store.list('vcmute:')) {
+    if (!e.value?.until || e.value.until > now) continue;
+    const guild = client.guilds.cache.get(e.value.guildId);
+    try {
+      const member = guild ? await guild.members.fetch(e.value.userId).catch(() => null) : null;
+      if (member?.voice?.muted) await member.voice.setMute(false, 'VC mute penalty ended');
+      if (guild) await logEvent(store, guild, 'VC mute penalty ended', [{name: 'Member', value: `<@${e.value.userId}>`, inline: true}]);
+    } catch (error) { console.error('VC unmute failed:', error.code ?? error.message ?? error.name); }
+    store.delete(e.key);
+    store.delete(`penaltyappeal:${e.value.guildId}:v:${e.value.userId}`);
+  }
+}
+
+export async function penaltyComponent(ctx, interaction) {
+  const customId = String(interaction.customId ?? '');
+  if (interaction.isModalSubmit()) {
+    if (!customId.startsWith('penaltymodal:')) return false;
+    const [, kind, id] = customId.split(':');
+    const key = penaltyKey(ctx.guild.id, kind, id);
+    const record = ctx.store.get(key, null);
+    if (!penaltyActive(record)) throw new Error('This penalty was already removed or expired.');
+    const explanation = String(interaction.fields.getTextInputValue('explanation') ?? '').slice(0, 500).trim();
+    const numKey = `penaltyappealnum:${ctx.guild.id}`;
+    const number = (Number(ctx.store.get(numKey, 0)) || 0) + 1;
+    ctx.store.set(numKey, number);
+    const appeal = {number, kind, id, player: record.player ?? null, by: ctx.user.id, byTag: ctx.user.tag ?? ctx.user.username ?? ctx.user.id, explanation, at: Date.now(), status: 'pending'};
+    ctx.store.set(appealKeyFor(ctx.guild.id, kind, id), appeal);
+    const cfg = ctx.store.config(ctx.guild.id);
+    let target = ctx.channel;
+    if (cfg.rosterChannel) target = await ctx.guild.channels.fetch(cfg.rosterChannel).catch(() => null) ?? ctx.channel;
+    const label = penaltyLabel(kind);
+    const lines = [
+      `<@${ctx.user.id}>${appeal.player ? ` (${appeal.player})` : ''} submitted an appeal for their **${label}**.`,
+      '',
+      `**${label} Details**`,
+      `Duration: ${penaltyLeft(record)} · Reason: ${record.reason ?? 'No reason given'} · Issued by: ${record.by ? `<@${record.by}>` : 'unknown'}${record.byTag ? ` (${record.byTag})` : ''}`,
+      '',
+      "**Player's Explanation**",
+      explanation || '(no explanation)',
+      '',
+      'Staff: click a button below.'
+    ];
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`penalty:approve:${kind}:${id}`).setLabel(kind === 'v' ? 'Approve & Unmute User' : 'Approve & Remove Penalty').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`penalty:deny:${kind}:${id}`).setLabel('Deny Appeal').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId(`penalty:denyblock:${kind}:${id}`).setLabel('Deny & Block Appeals (7d)').setStyle(ButtonStyle.Secondary)
+    );
+    const msg = await target.send({embeds: [embed(`⚖️ ${label.toUpperCase()} APPEAL #${number} · PENDING REVIEW`, lines.join('\n').slice(0, 4000))], components: [row], allowedMentions: {parse: []}}).catch(() => null);
+    if (msg) {
+      appeal.messageId = msg.id;
+      appeal.channelId = msg.channel.id;
+      ctx.store.set(appealKeyFor(ctx.guild.id, kind, id), appeal);
+    }
+    await logEvent(ctx.store, ctx.guild, 'Penalty appeal sent', [
+      {name: 'Appeal', value: `#${number} · ${label}`, inline: true},
+      {name: 'Player', value: appeal.player ?? `<@${record.userId ?? 'unknown'}>`, inline: true},
+      {name: 'Appealed by', value: `<@${ctx.user.id}>`, inline: true},
+      {name: "Player's explanation", value: explanation || '(none)'}
+    ]);
+    await ctx.reply(msg ? `Your appeal #${number} was sent to the staff.` : 'I cannot post the appeal card. Tell a staff member.');
+    return true;
+  }
+  if (!interaction.isButton()) return false;
+  const [prefix, action, kind, ...rest] = customId.split(':');
+  if (prefix !== 'penalty' || !['r', 'v'].includes(kind)) return false;
+  const id = rest.join(':');
+  const key = penaltyKey(ctx.guild.id, kind, id);
+  const record = ctx.store.get(key, null);
+  const appeal = ctx.store.get(appealKeyFor(ctx.guild.id, kind, id), null);
+  if (action === 'appeal') {
+    if (!penaltyActive(record)) throw new Error('This penalty was already removed or expired.');
+    if (kind === 'r' && record.userId && record.userId !== ctx.user.id) throw new Error('Only the penalized member can send this appeal.');
+    if (record.appealBlockedUntil && record.appealBlockedUntil > Date.now()) throw new Error(`Appeals are closed for this penalty. Try again <t:${Math.floor(record.appealBlockedUntil / 1000)}:R>.`);
+    if (appeal?.status === 'pending') throw new Error('This penalty already has an appeal waiting for staff review.');
+    const modal = new ModalBuilder().setCustomId(`penaltymodal:${kind}:${id}`).setTitle(kind === 'v' ? 'VC mute appeal' : 'Roster penalty appeal').addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('explanation').setLabel('Your explanation').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(500).setPlaceholder('Explain why staff should remove this penalty.'))
+    );
+    await interaction.showModal(modal);
+    return true;
+  }
+  if (action === 'info') {
+    if (!penaltyActive(record)) throw new Error('This penalty was already removed or expired.');
+    const label = penaltyLabel(kind);
+    await ctx.reply({embeds: [embed(`${label} info`, [
+      `Player: **${record.player ?? `<@${record.userId}>`}**`,
+      `Reason: ${record.reason ?? 'No reason given'}`,
+      `Issued by: ${record.by ? `<@${record.by}>` : 'unknown'}`,
+      `Time left: ${penaltyLeft(record)}`,
+      `Appeal: ${appeal ? `#${appeal.number} · ${appeal.status}` : 'not sent'}${record.appealBlockedUntil && record.appealBlockedUntil > Date.now() ? ` · appeals closed until <t:${Math.floor(record.appealBlockedUntil / 1000)}:R>` : ''}`
+    ].join('\n'))]});
+    return true;
+  }
+  if (!['approve', 'deny', 'denyblock'].includes(action)) return false;
+  if (!canManage(ctx.member, ctx.store.config(ctx.guild.id))) throw new Error('Only roster staff can answer an appeal.');
+  if (!penaltyActive(record)) throw new Error('This penalty was already removed or expired.');
+  const label = penaltyLabel(kind);
+  if (action === 'approve') {
+    if (kind === 'v') {
+      const member = await ctx.guild.members.fetch(record.userId).catch(() => null);
+      if (member?.voice?.muted) await member.voice.setMute(false, `Appeal approved by ${ctx.user.tag ?? ctx.user.id}`).catch(() => { throw new Error('I cannot unmute that member. Check my Mute Members permission.'); });
+    }
+    ctx.store.delete(key);
+    await logEvent(ctx.store, ctx.guild, `${label} appeal approved`, [
+      {name: 'Player', value: record.player ?? `<@${record.userId}>`, inline: true},
+      {name: 'Appeal', value: `#${appeal?.number ?? '?'}`, inline: true},
+      {name: 'Approved by', value: `<@${ctx.user.id}>`}
+    ]);
+  } else if (action === 'denyblock') {
+    record.appealBlockedUntil = Date.now() + APPEAL_BLOCK_MS;
+    ctx.store.set(key, record);
+  }
+  if (appeal) {
+    appeal.status = action === 'approve' ? 'approved' : 'denied';
+    appeal.closedBy = ctx.user.id;
+    appeal.closedAt = Date.now();
+    ctx.store.set(appealKeyFor(ctx.guild.id, kind, id), appeal);
+  }
+  const result = action === 'approve' ? `✅ APPROVED${kind === 'v' ? ' · Unmuted' : ' · Penalty removed'} by <@${ctx.user.id}>` : `❌ DENIED by <@${ctx.user.id}>${action === 'denyblock' ? ' · Appeals blocked for 7 days' : ''}`;
+  await interaction.message.edit({embeds: [embed(`⚖️ ${label.toUpperCase()} APPEAL #${appeal?.number ?? '?'} · ${action === 'approve' ? 'APPROVED' : 'DENIED'}`, result)], components: []}).catch(() => {});
+  await ctx.reply(action === 'approve' ? `Appeal #${appeal?.number ?? '?'} approved. The penalty is removed.` : `Appeal #${appeal?.number ?? '?'} denied.`);
+  return true;
 }
 
 export async function fetchRoster(channel, limit = 500) {
@@ -93,12 +260,12 @@ const requireManage = ctx => {
   if (!canManage(ctx.member, ctx.store.config(ctx.guild.id))) throw new Error('You need a roster staff role or a moderation permission.');
 };
 
-c('setup', 'roster', 'Set the roster channel and the roles that can block or cannot be blocked', [
+c('setup', 'roster', 'Set the roster channel and the roles that can give or cannot get a penalty', [
   channel('channel', false),
   str('name', 'Roster channel name, if you do not pick a channel', false, {max: 100}),
   str('action', 'Role change: add, remove or reset', false, {choices: ['add', 'remove', 'reset']}),
-  roleOpt('exemptrole', 'Role that cannot be blocked', false),
-  roleOpt('staffrole', 'Role that can block and unblock', false)
+  roleOpt('exemptrole', 'Role that cannot get a penalty', false),
+  roleOpt('staffrole', 'Role that can give, remove and review penalties', false)
 ], async ctx => {
   const cfg = ctx.store.config(ctx.guild.id), patch = {}, notes = [];
   let id = ctx.args.channel;
@@ -119,7 +286,7 @@ c('setup', 'roster', 'Set the roster channel and the roles that can block or can
     patch.rosterStaffRoles = [];
     notes.push('Role lists cleared.');
   } else {
-    for (const [arg, field, label] of [['exemptrole', 'rosterProtectedRoles', 'cannot be blocked'], ['staffrole', 'rosterStaffRoles', 'can block and unblock']]) {
+    for (const [arg, field, label] of [['exemptrole', 'rosterProtectedRoles', 'cannot get a penalty'], ['staffrole', 'rosterStaffRoles', 'can give, remove and review penalties']]) {
       const roleId = ctx.args[arg];
       if (!roleId) continue;
       const r = await ctx.guild.roles.fetch(roleId).catch(() => null);
@@ -134,7 +301,7 @@ c('setup', 'roster', 'Set the roster channel and the roles that can block or can
     const chText = cfg.rosterChannel ? '<#' + cfg.rosterChannel + '>' : 'not set';
     const exemptText = (cfg.rosterProtectedRoles ?? []).map(id => '<@&' + id + '>').join(', ') || 'no roles';
     const staffText = (cfg.rosterStaffRoles ?? []).map(id => '<@&' + id + '>').join(', ') || 'no roles';
-    return ctx.reply({embeds: [embed('Roster settings', ['Roster channel: ' + chText, 'Cannot be blocked: ' + exemptText, 'Can block and unblock: ' + staffText, '', 'Set the channel with /setup roster channel:#channel. Then use /roster block player:<name>.'].join('\n'))]});
+    return ctx.reply({embeds: [embed('Roster settings', ['Roster channel: ' + chText, 'Cannot get a penalty: ' + exemptText, 'Can give and review penalties: ' + staffText, '', 'Set the channel with /setup roster channel:#channel. Then use /roster block player:<name>.'].join('\n'))]});
   }
   ctx.store.configure(ctx.guild.id, patch);
   await ctx.reply(notes.join('\n'));
@@ -144,9 +311,10 @@ c('setup', 'roster', 'Set the roster channel and the roles that can block or can
   ]);
 }, {permission: 'ManageGuild', private: true});
 
-c('roster', 'block', 'Block a roster player from using bot commands', [
+c('roster', 'block', 'Give a roster player a command penalty', [
   str('player', 'Player name from the roster channel', true, {max: 60}),
-  str('reason', 'Reason for the block', false, {max: 300}),
+  str('duration', 'Penalty time', false, {choices: DURATION_CHOICES}),
+  str('reason', 'Reason for the penalty', false, {max: 300}),
   user('user', false)
 ], async ctx => {
   requireManage(ctx);
@@ -162,54 +330,108 @@ c('roster', 'block', 'Block a roster player from using bot commands', [
     } catch (e) { if (!ctx.args.user) throw e; }
   }
   const userId = ctx.args.user ?? found?.author?.id ?? found?.member?.id ?? null;
-  if (userId && userId === ctx.bot.id) throw new Error('I cannot block myself.');
+  if (userId && userId === ctx.bot.id) throw new Error('I cannot penalize myself.');
   const member = userId ? await ctx.guild.members.fetch(userId).catch(() => null) : null;
-  if (member && isProtected(member, cfg)) throw new Error('That member has a role that cannot be blocked.');
-  const record = {player, userId: userId ?? null, userTag: member?.user?.tag ?? found?.author?.tag ?? null, reason: ctx.args.reason ?? null, by: ctx.user.id, at: Date.now(), messageId: found?.id ?? null};
+  if (member && isProtected(member, cfg)) throw new Error('That member has a role that cannot get a penalty.');
+  const now = Date.now();
+  const record = {player, userId: userId ?? null, userTag: member?.user?.tag ?? found?.author?.tag ?? null, reason: ctx.args.reason ?? null, by: ctx.user.id, byTag: ctx.user.tag ?? ctx.user.username ?? ctx.user.id, at: now, until: untilFor(ctx.args.duration ?? 'permanent'), messageId: found?.id ?? null};
   ctx.store.set(blockKey(ctx.guild.id, player), record);
-  const where = found ? `Matched to roster message by <@${userId}>.` : (userId ? `Blocked Discord user <@${userId}>.` : 'No roster message matched; the name is blocked.');
-  await ctx.reply(`${player} is now blocked from using commands. ${where}${record.reason ? ` Reason: ${record.reason}` : ''}`);
-  await logEvent(ctx.store, ctx.guild, 'Roster player blocked', [
+  ctx.store.delete(appealKeyFor(ctx.guild.id, 'r', slug(player)));
+  const where = found ? `Matched to roster message by <@${userId}>.` : (userId ? `For Discord user <@${userId}>.` : 'No roster message matched; the name is penalized.');
+  await ctx.reply({content: `${player} now has a roster penalty (${penaltyLeft(record)}). ${where}${record.reason ? ` Reason: ${record.reason}` : ''}`, components: [penaltyButtons('r', slug(player))], allowedMentions: {parse: []}});
+  await logEvent(ctx.store, ctx.guild, 'Roster penalty given', [
     {name: 'Player', value: player, inline: true},
     {name: 'Discord user', value: userId ? `<@${userId}> (${record.userTag ?? userId})` : 'not matched', inline: true},
+    {name: 'Time', value: penaltyLeft(record), inline: true},
     {name: 'Reason', value: record.reason ?? 'No reason provided'},
     {name: 'By', value: `<@${ctx.user.id}> (${ctx.user.tag ?? ctx.user.id})`},
     {name: 'Roster channel', value: channel ? `<#${channel.id}>` : 'not set', inline: true}
   ]);
-}, {aliases: ['rosterblock']});
+}, {aliases: ['rosterblock', 'rosterpenalty', 'penalize']});
 
-c('roster', 'unblock', 'Remove a roster block', [str('player', 'Blocked player name, Discord ID or mention', true, {max: 60})], async ctx => {
+c('roster', 'unblock', 'Remove a roster penalty', [str('player', 'Penalized player name, Discord ID or mention', true, {max: 60})], async ctx => {
   requireManage(ctx);
   const raw = String(ctx.args.player ?? '').trim();
   const id = raw.replace(/[<@!>]/g, '');
   const entries = ctx.store.list(`rosterblock:${ctx.guild.id}:`);
   const hits = entries.filter(e => /^\d{17,20}$/.test(id) ? e.value?.userId === id : norm(e.value?.player) === norm(raw));
-  if (!hits.length) throw new Error('No block found for that player.');
-  for (const hit of hits) ctx.store.delete(hit.key);
+  if (!hits.length) throw new Error('No roster penalty found for that player.');
+  for (const hit of hits) {
+    ctx.store.delete(hit.key);
+    const keyId = String(hit.key).split(':').slice(2).join(':');
+    ctx.store.delete(appealKeyFor(ctx.guild.id, 'r', keyId));
+  }
   const names = hits.map(h => h.value?.player).join(', ');
-  await ctx.reply(`Unblocked: ${names}.`);
-  await logEvent(ctx.store, ctx.guild, 'Roster player unblocked', [{name: 'Player', value: names, inline: true}, {name: 'By', value: `<@${ctx.user.id}>`}]);
-}, {aliases: ['rosterunblock']});
+  await ctx.reply(`Penalty removed from: ${names}.`);
+  await logEvent(ctx.store, ctx.guild, 'Roster penalty removed', [{name: 'Player', value: names, inline: true}, {name: 'By', value: `<@${ctx.user.id}>`}]);
+}, {aliases: ['rosterunblock', 'rosterpardon']});
 
-c('roster', 'list', 'List blocked roster players', [integer('page', 'Page', 1, 10000, false)], async ctx => {
+c('roster', 'vcmute', 'Mute a member in voice channels with the same appeal flow', [
+  user('user'),
+  str('duration', 'Penalty time', true, {choices: DURATION_CHOICES}),
+  str('reason', 'Reason for the penalty', false, {max: 300})
+], async ctx => {
   requireManage(ctx);
-  const entries = ctx.store.list(`rosterblock:${ctx.guild.id}:`).sort((a, b) => String(a.value?.player ?? '').localeCompare(String(b.value?.player ?? '')));
+  const member = await ctx.guild.members.fetch(ctx.args.user).catch(() => null);
+  if (!member) throw new Error('Member not found.');
+  if (member.id === ctx.bot.id) throw new Error('I cannot mute myself.');
+  const cfg = ctx.store.config(ctx.guild.id);
+  if (isProtected(member, cfg)) throw new Error('That member has a role that cannot get a penalty.');
+  try { await member.voice.setMute(true, ctx.args.reason ?? 'VC mute penalty'); }
+  catch (e) { throw new Error('I cannot VC mute that member. Check my Mute Members permission and role position.'); }
+  const record = {kind: 'vcmute', guildId: ctx.guild.id, userId: member.id, player: member.user?.tag ?? member.user?.username ?? member.id, reason: ctx.args.reason ?? null, by: ctx.user.id, byTag: ctx.user.tag ?? ctx.user.username ?? ctx.user.id, at: Date.now(), until: untilFor(ctx.args.duration)};
+  ctx.store.set(penaltyKey(ctx.guild.id, 'v', member.id), record);
+  ctx.store.delete(appealKeyFor(ctx.guild.id, 'v', member.id));
+  await ctx.reply({content: `<@${member.id}> is now VC muted (${penaltyLeft(record)}).${record.reason ? ` Reason: ${record.reason}` : ''}`, components: [penaltyButtons('v', member.id)], allowedMentions: {parse: []}});
+  await logEvent(ctx.store, ctx.guild, 'VC mute penalty', [
+    {name: 'Member', value: `<@${member.id}>`, inline: true},
+    {name: 'Time', value: penaltyLeft(record), inline: true},
+    {name: 'Reason', value: record.reason ?? 'No reason given'},
+    {name: 'By', value: `<@${ctx.user.id}> (${ctx.user.tag ?? ctx.user.id})`}
+  ]);
+}, {aliases: ['vcmute'], botPermissions: ['MuteMembers']});
+
+c('roster', 'vcunmute', 'Remove a VC mute penalty', [user('user')], async ctx => {
+  requireManage(ctx);
+  const id = String(ctx.args.user ?? '').replace(/[<@!>]/g, '');
+  const key = penaltyKey(ctx.guild.id, 'v', id);
+  const record = ctx.store.get(key, null);
+  const member = await ctx.guild.members.fetch(id).catch(() => null);
+  if (!record && !member?.voice?.muted) throw new Error('No VC mute penalty found for that member.');
+  if (member?.voice?.muted) await member.voice.setMute(false, 'VC mute penalty removed').catch(() => { throw new Error('I cannot unmute that member. Check my Mute Members permission.'); });
+  ctx.store.delete(key);
+  ctx.store.delete(appealKeyFor(ctx.guild.id, 'v', id));
+  await ctx.reply(`VC mute penalty removed from <@${id}>.`);
+  await logEvent(ctx.store, ctx.guild, 'VC mute penalty removed', [{name: 'Member', value: `<@${id}>`, inline: true}, {name: 'By', value: `<@${ctx.user.id}>`}]);
+}, {aliases: ['vcunmute'], botPermissions: ['MuteMembers']});
+
+c('roster', 'list', 'List roster penalties', [integer('page', 'Page', 1, 10000, false)], async ctx => {
+  requireManage(ctx);
+  const entries = ctx.store.list(`rosterblock:${ctx.guild.id}:`).filter(e => penaltyActive(e.value)).map(e => ({...e.value, kind: 'Roster'}))
+    .concat(ctx.store.list(`vcmute:${ctx.guild.id}:`).filter(e => penaltyActive(e.value)).map(e => ({...e.value, kind: 'VC Mute'})))
+    .sort((a, b) => String(a.player ?? '').localeCompare(String(b.player ?? '')));
   const page = ctx.args.page ?? 1;
   const slice = entries.slice((page - 1) * 15, page * 15);
-  const text = slice.map(e => `**${e.value?.player}**${e.value?.userId ? ` · <@${e.value.userId}>` : ''}${e.value?.reason ? ` · ${e.value.reason}` : ''} · <t:${Math.floor((e.value?.at ?? 0) / 1000)}:d>`).join('\n');
-  await ctx.reply({embeds: [embed(`Roster blocks · page ${page}`, text.slice(0, 4000) || 'No blocked players.')]});
+  const text = slice.map(e => `**[${e.kind}] ${e.player}**${e.userId ? ` · <@${e.userId}>` : ''}${e.reason ? ` · ${e.reason}` : ''} · ${penaltyLeft(e)} · <t:${Math.floor((e.at ?? 0) / 1000)}:d>`).join('\n');
+  await ctx.reply({embeds: [embed(`Roster penalties · page ${page}`, text.slice(0, 4000) || 'No active penalties.')]});
 }, {aliases: ['rosterlist']});
 
-c('roster', 'clear', 'Remove every roster block in this server', [str('confirm', 'Type yes to remove every roster block', true, {choices: ['yes', 'no']})], async ctx => {
+c('roster', 'clear', 'Remove every roster penalty in this server', [str('confirm', 'Type yes to remove every roster penalty', true, {choices: ['yes', 'no']})], async ctx => {
   requireManage(ctx);
-  if (ctx.args.confirm !== 'yes') throw new Error('Run again with confirm: yes to remove every roster block.');
-  const entries = ctx.store.list(`rosterblock:${ctx.guild.id}:`);
-  for (const e of entries) ctx.store.delete(e.key);
-  await ctx.reply(`Removed ${entries.length} roster blocks.`);
-  await logEvent(ctx.store, ctx.guild, 'Roster blocks cleared', [{name: 'Count', value: String(entries.length), inline: true}, {name: 'By', value: `<@${ctx.user.id}>`}]);
-}, {aliases: ['rosterclear']});
+  if (ctx.args.confirm !== 'yes') throw new Error('Run again with confirm: yes to remove every roster penalty.');
+  const blocks = ctx.store.list(`rosterblock:${ctx.guild.id}:`);
+  for (const e of blocks) ctx.store.delete(e.key);
+  const mutes = ctx.store.list(`vcmute:ctx.guild.id:`.replace('ctx.guild.id', ctx.guild.id));
+  for (const e of mutes) {
+    const member = await ctx.guild.members.fetch(e.value.userId).catch(() => null);
+    if (member?.voice?.muted) await member.voice.setMute(false, 'Roster penalties cleared').catch(() => {});
+    ctx.store.delete(e.key);
+  }
+  await ctx.reply(`Removed ${blocks.length + mutes.length} roster penalties.`);
+  await logEvent(ctx.store, ctx.guild, 'Roster penalties cleared', [{name: 'Count', value: String(blocks.length + mutes.length), inline: true}, {name: 'By', value: `<@${ctx.user.id}>`}]);
+}, {aliases: ['rosterclear'], botPermissions: ['MuteMembers']});
 
-c('roster', 'check', 'Look up a player in the roster channel', [str('player', 'Player name to find in the roster channel', true, {max: 60})], async ctx => {
+c('roster', 'check', 'Look up a player in the roster channel and penalty list', [str('player', 'Player name to find in the roster channel', true, {max: 60})], async ctx => {
   const data = await lookupPlayer(ctx.guild, ctx.store, ctx.args.player);
   if (!data.channel) throw new Error('No roster channel is set. Use /setup roster channel.');
   const lines = [];
@@ -217,9 +439,13 @@ c('roster', 'check', 'Look up a player in the roster channel', [str('player', 'P
     const authorId = data.match.author?.id;
     lines.push(`Found in <#${data.channel.id}> by <@${authorId}> (${data.match.author?.tag ?? authorId}):`, String(data.match.content ?? '').slice(0, 600) || '(no text)', `Posted <t:${Math.floor((data.match.createdTimestamp ?? 0) / 1000)}:R>`);
   } else lines.push(`No roster message matches ${ctx.args.player}.`);
-  const entries = ctx.store.list(`rosterblock:${ctx.guild.id}:`);
+  const entries = ctx.store.list(`rosterblock:${ctx.guild.id}:`).filter(e => penaltyActive(e.value));
   const block = entries.find(e => norm(e.value?.player) === norm(ctx.args.player) || (data.match?.author?.id && e.value?.userId === data.match.author.id));
-  lines.push(`Block status: ${block ? `blocked${block.value?.reason ? ` (${block.value.reason})` : ''}` : 'not blocked'}.`);
+  lines.push(`Penalty status: ${block ? `active (${penaltyLeft(block.value)}${block.value?.reason ? ` — ${block.value.reason}` : ''})` : 'no penalty'}.`);
+  if (data.match?.author?.id) {
+    const vc = ctx.store.get(penaltyKey(ctx.guild.id, 'v', data.match.author.id), null);
+    if (penaltyActive(vc)) lines.push(`VC mute penalty: active (${penaltyLeft(vc)}${vc.reason ? ` — ${vc.reason}` : ''}).`);
+  }
   await ctx.reply({embeds: [embed('Roster check', lines.join('\n').slice(0, 4000))]});
 }, {aliases: ['rostercheck']});
 
