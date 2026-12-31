@@ -14,6 +14,7 @@ import {takeSnapshot,restoreSnapshot} from './recovery.js';
 import './sticky.js';
 import './counters.js';
 import './prefix-plus.js';
+import './templates.js';
 
 const reason=()=>str('reason','Reason for this action',false,{max:400});
 const choice=(name,values,required=true)=>str(name,`Choose ${name}`,required,{choices:values});
