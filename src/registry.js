@@ -84,7 +84,7 @@ export function parsePrefix(content,prefix,botId,customAliases={},extraPrefixes=
 }
 export function allowed(cmd,member,bot,channel) {
   if(cmd.permission&&!member.permissions.has(P[cmd.permission])) throw new Error(`You need ${cmd.permission} permission.`);
-  for(const permission of cmd.botPermissions??[]) if(!channel.permissionsFor(bot)?.has(P[permission])) throw new Error(`I need ${permission} in this channel.`);
+  if(channel)for(const permission of cmd.botPermissions??[]) if(!channel.permissionsFor(bot)?.has(P[permission])) throw new Error(`I need ${permission} in this channel.`);
 }
 export function guardTarget(actor,target,bot,ownerId) {
   if(target.id===actor.id||target.id===bot.id||target.id===ownerId) throw new Error('You cannot moderate yourself, this bot, or the server owner.');

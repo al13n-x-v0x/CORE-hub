@@ -17,7 +17,8 @@ const add=(name,description,options,execute,extra={})=>c('extra',name,descriptio
 const text=()=>str('text','Text',true,{max:500});
 export function alwaysAllowed(cmd){return !!cmd&&(cmd.group==='mod'||cmd.group==='roster'||(cmd.group==='setup'&&(cmd.name==='commandchannels'||cmd.name==='roster')));}
 export function commandsBlocked(ch,cfg){
- const ids=[ch.id,ch.parentId].filter(Boolean),rule=cfg.commandChannels??{};
+ if(!ch)return false;
+ const ids=[ch.id,ch.parentId].filter(Boolean),rule=cfg?.commandChannels??{};
  if(ids.some(id=>rule[id]==='block'))return true;
  if(ids.some(id=>rule[id]==='allow'))return false;
  return [ch.name,ch.parent?.name].some(name=>String(name??'').toLowerCase().split(/[^a-z0-9]+/).includes('general'));

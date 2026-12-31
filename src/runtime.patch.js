@@ -46,7 +46,7 @@ const swaps = [
   ],
   [
     "console.error('Interaction failed:',e.code??e.name);",
-    "console.error('Interaction failed:',e.code??e.message??e.name);"
+    "console.error('Interaction failed:',e.stack??e.code??e.message??e.name);"
   ],
   [
     "        const starts=[cfg.prefix??process.env.PREFIX??'>',...(cfg.prefixes??[]),`<@${client.user.id}>`,`<@!${client.user.id}>`];\n        if(!starts.some(p=>p&&message.content.startsWith(p))){\n          if(cfg.levels&&message.content.trim().length>=5&&store.awardXp(message.guild.id,message.author.id))await syncLevels(message.member,store);\n          await autoChat(message,store);\n        }\n        return;",
