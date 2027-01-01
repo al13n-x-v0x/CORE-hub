@@ -4,7 +4,7 @@
 const swaps = [
   [
     "import {commandsBlocked,replyKey} from './prefix-plus.js';",
-    "import {commandsBlocked,alwaysAllowed,replyKey} from './prefix-plus.js';\nimport {attachLogs} from './eventlog.js';\nimport {rosterDenied,penaltyReply,penaltyComponent,rosterTick} from './roster.js';\nimport {gameplusComponent} from './gameplus.js';"
+    "import {commandsBlocked,alwaysAllowed,replyKey} from './prefix-plus.js';\nimport {appendFileSync} from 'node:fs';\nimport {attachLogs} from './eventlog.js';\nimport {rosterDenied,penaltyReply,penaltyComponent,rosterTick} from './roster.js';\nimport {gameplusComponent} from './gameplus.js';"
   ],
   [
     "import { Client, GatewayIntentBits as I, Options, Events, MessageFlags } from 'discord.js';",
@@ -46,7 +46,7 @@ const swaps = [
   ],
   [
     "console.error('Interaction failed:',e.code??e.name);",
-    "console.error('Interaction failed:',e.stack??e.code??e.message??e.name);"
+    "try{appendFileSync('./template-error.log',`[runtime ${new Date().toISOString()}] interaction failed\\n${e?.stack??e}\\n\\n`)}catch{}\nconsole.error('Interaction failed:',e.stack??e.code??e.message??e.name);"
   ],
   [
     "        const starts=[cfg.prefix??process.env.PREFIX??'>',...(cfg.prefixes??[]),`<@${client.user.id}>`,`<@!${client.user.id}>`];\n        if(!starts.some(p=>p&&message.content.startsWith(p))){\n          if(cfg.levels&&message.content.trim().length>=5&&store.awardXp(message.guild.id,message.author.id))await syncLevels(message.member,store);\n          await autoChat(message,store);\n        }\n        return;",
