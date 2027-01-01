@@ -1,6 +1,12 @@
 import { ChannelType } from 'discord.js';
+import { appendFileSync } from 'node:fs';
 import { command as c, str } from './registry.js';
 import { embed } from './ui.js';
+
+let stage = 'start';
+function logTemplateError(e) {
+  try { appendFileSync('./template-error.log', `[${new Date().toISOString()}] stage=${stage}\n${e?.stack ?? e}\n\n`); } catch {}
+}
 
 // Server blueprints. Role: [name, hex color, hoisted staff role].
 // Category: name, voice (true for voice channels), private (staff only), channels.
@@ -113,8 +119,8 @@ function channelName(raw) {
 async function applyTemplate(ctx, key) {
   const tpl = TEMPLATES[key], guild = ctx.guild;
   const reason = `Template ${tpl.label} by ${ctx.user.tag ?? ctx.user.id}`;
-  await guild.roles.fetch();
-  await guild.channels.fetch();
+  stage = 'roles.fetch'; await guild.roles.fetch();
+  stage = 'channels.fetch'; await guild.channels.fetch();
 
   let rolesMade = 0, rolesKept = 0;
   const staffRoles = [];
@@ -122,6 +128,7 @@ async function applyTemplate(ctx, key) {
     let role = guild.roles.cache.find(r => r.name === name);
     if (role) rolesKept++;
     else {
+      stage = 'role.create:' + name;
       role = await guild.roles.create({
         name,
         color: parseInt(color.replace('#', ''), 16),
@@ -138,10 +145,12 @@ async function applyTemplate(ctx, key) {
   for (const def of tpl.categories) {
     let cat = guild.channels.cache.find(ch => ch.type === ChannelType.GuildCategory && ch.name === def.name);
     if (!cat) {
+      stage = 'category.create:' + def.name;
       cat = await guild.channels.create({ name: def.name, type: ChannelType.GuildCategory, reason });
       catsMade++;
     }
     if (def.private) {
+      stage = 'category.overwrite:' + def.name;
       await cat.permissionOverwrites.edit(guild.id, { ViewChannel: false }, { reason }).catch(() => {});
       for (const role of staffRoles) await cat.permissionOverwrites.edit(role, { ViewChannel: true }, { reason }).catch(() => {});
     }
@@ -150,6 +159,7 @@ async function applyTemplate(ctx, key) {
       const exists = guild.channels.cache.find(ch => ch.parentId === cat.id && ch.name === name)
         ?? guild.channels.cache.find(ch => ch.name === name && ch.type !== ChannelType.GuildCategory);
       if (exists) { chKept++; continue; }
+      stage = 'channel.create:' + name;
       const ch = await guild.channels.create({
         name,
         type: def.voice ? ChannelType.GuildVoice : ChannelType.GuildText,
@@ -174,8 +184,12 @@ async function applyTemplate(ctx, key) {
 c('template', 'create', 'Create roles, categories and channels from a server template', [
   str('template', 'Server template to build', true, { choices: Object.keys(TEMPLATES) })
 ], async ctx => {
-  const key = ctx.args.template, tpl = TEMPLATES[key];
-  if (!tpl) throw new Error('Choose: ' + Object.keys(TEMPLATES).join(', ') + '.');
-  const lines = await applyTemplate(ctx, key);
-  await ctx.reply({ embeds: [embed(`Template · ${tpl.label}`, lines.join('\n'))] });
+  try {
+    stage = 'lookup';
+    const key = ctx.args.template, tpl = TEMPLATES[key];
+    if (!tpl) throw new Error('Choose: ' + Object.keys(TEMPLATES).join(', ') + '.');
+    const lines = await applyTemplate(ctx, key);
+    stage = 'reply';
+    await ctx.reply({ embeds: [embed(`Template · ${tpl.label}`, lines.join('\n'))] });
+  } catch (e) { logTemplateError(e); throw e; }
 }, { permission: 'ManageGuild', private: true, botPermissions: ['ManageRoles', 'ManageChannels'] });
