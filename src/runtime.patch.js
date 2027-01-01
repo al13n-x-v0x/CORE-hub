@@ -63,6 +63,14 @@ const swaps = [
   [
     "console.error('Message command failed:',e.code??e.name);",
     "console.error('Message command failed:',e.code??e.message??e.name);"
+  ],
+  [
+    "      let parsed;\n      try{parsed=parsePrefix(",
+    "      if(message.content.trimStart().startsWith('??'))return;\n      let parsed;\n      try{parsed=parsePrefix("
+  ],
+  [
+    "console.error('Message command failed:',e.code??e.message??e.name);await message.channel.send({content:safeError(e),allowedMentions:{parse:[]}}).catch(()=>{});",
+    "console.error('Message command failed:',e.code??e.message??e.name);if(!String(e?.message??'').startsWith('Unknown command'))await message.channel.send({content:safeError(e),allowedMentions:{parse:[]}}).catch(()=>{});"
   ]
 ];
 const listeners="  attachLogs(client,store);";
